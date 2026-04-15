@@ -67,6 +67,10 @@ Input(60, 16) → RNN(96) → Dropout(0.2) → RNN(48) → Dropout(0.2) → Dens
 ```
 Loss: MSE, Optimizer: Adam. Best weights saved to `checkpoints/lstm_best.keras` / `checkpoints/gru_best.keras`.
 
+## Related Tools
+
+`~/tradingview-mcp-jackson` — TradingView MCP server (68 tools for live chart control via CDP). Configured in `~/.claude/.mcp.json`. Requires TradingView Desktop running with `--remote-debugging-port=9222`. Use `tv_health_check` to verify connection.
+
 ## Codebase Conventions
 
 - **Inverse scaling is required** before comparing predictions to prices — always call `scaler_y.inverse_transform()` on model outputs.
