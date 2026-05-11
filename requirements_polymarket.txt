@@ -1,0 +1,23 @@
+# Polymarket integration dependencies
+# Install with: pip install -r requirements_polymarket.txt
+#
+# Core ML stack (already needed by the prediction notebooks)
+tensorflow>=2.12
+scikit-learn>=1.3
+numpy>=1.24
+pandas>=2.0
+yfinance>=0.2.36
+joblib>=1.3
+
+# Polymarket CLOB client (handles L1/L2 auth and order signing)
+py-clob-client>=0.14.0
+
+# HTTP client (used directly for Gamma API calls)
+requests>=2.31
+
+# Environment variable loading from .env files
+python-dotenv>=1.0
+
+# Ethereum wallet utilities (transitive dep of py-clob-client,
+# listed explicitly for clarity)
+web3>=6.0
