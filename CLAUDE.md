@@ -25,6 +25,20 @@ python3 predict_and_trade.py    # DRY_RUN=true by default
 DRY_RUN=false python3 predict_and_trade.py  # live trading
 ```
 
+## Backtesting the Predictor
+
+Walk-forward backtest of the EMA-trend predictor against historical ETH price data. Simulates daily Polymarket-style binary bets and reports win rate, ROI, Sharpe, and max drawdown. Requires only `yfinance pandas numpy`; auto-falls back to synthetic GBM data if yfinance is unreachable.
+
+```bash
+pip install yfinance pandas numpy
+python3 backtest.py                              # live 1-year backtest
+python3 backtest.py --mock                       # force synthetic data
+python3 backtest.py --days 730 --threshold 0.005 # 2-year, only high-conviction bets
+python3 backtest.py --odds 0.55 --csv trades.csv # unfavourable odds, save trade log
+```
+
+Key flags: `--days` (history window), `--stake` (max USDC per bet), `--odds` (token price, 0.50 = fair), `--threshold` (min momentum to bet), `--max-kelly` (position size cap).
+
 ## Training the Model
 
 Open and run `ETH_Price_Prediction_LSTM_GRU.ipynb` in Jupyter or Google Colab (GPU recommended). The notebook saves trained models and scalers to `./artifacts/`:
