@@ -11,3 +11,9 @@ We compare their accuracy on a holdout test set and visualize predictions vs. ac
 - Runtime → *Change runtime type* → *GPU* (optional but faster)
 - You can tweak the lookback window, features, and model sizes in the **Config** cell
 - Default target is **next-day Close** (horizon=1); you can change to multi-step
+
+## Project dashboard
+
+[`obsidian/`](obsidian/) is an Obsidian vault documenting this repo — model
+configs, known issues, TODOs, and an experiment log. Open `obsidian/` as a
+vault in Obsidian, or start at [`obsidian/Dashboard.md`](obsidian/Dashboard.md).
