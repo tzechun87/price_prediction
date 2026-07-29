@@ -3,8 +3,9 @@ concrete, fee/slippage-adjusted trading opportunities:
 
 - directional edge: fair value vs. the cost to actually fill against the book
 - pair arbitrage: UP ask + DOWN ask summing to meaningfully less than $1
-- cross-market anomaly: this asset's momentum diverging from its peers
-  beyond what the book has already priced in
+- cross-market anomaly: this asset's momentum diverging unusually far from
+  its peers (by z-score, not a fixed magnitude), corroborating a directional
+  edge that the book hasn't priced in yet
 
 All three route through the same VWAP fill simulation and fee/slippage
 accounting so opportunities are directly comparable to each other.
@@ -12,6 +13,7 @@ accounting so opportunities are directly comparable to each other.
 from __future__ import annotations
 
 import itertools
+from dataclasses import dataclass
 from typing import Optional, Sequence
 
 from trading_system.config import FeeConfig, OpportunityConfig
@@ -53,6 +55,17 @@ def _fair_prob_for_side(fair_value: FairValue, side: MarketSide) -> float:
     return fair_value.p_up if side == MarketSide.UP else fair_value.p_down
 
 
+@dataclass(frozen=True)
+class _FillEdge:
+    fair_p: float
+    vwap: float
+    filled: float
+    fees: float
+    slippage: float
+    buffer: float
+    edge: float
+
+
 class OpportunityEngine:
     def __init__(self, opportunity_config: OpportunityConfig, fee_config: FeeConfig):
         self._config = opportunity_config
@@ -63,35 +76,39 @@ class OpportunityEngine:
         buffer = notional_price * self._fees.safety_buffer_bps / 10_000
         return fees, buffer
 
-    def find_directional(self, view: MarketView, fair_value: FairValue) -> Optional[Opportunity]:
+    def _fill_edge(self, view: MarketView, fair_value: FairValue) -> Optional[_FillEdge]:
+        """Fair value vs. the actual cost to fill `default_clip_size` against
+        the live book -- the core edge calculation shared by directional and
+        cross-market-anomaly opportunities."""
         book = view.order_book
         if book is None or not book.asks:
             return None
         fair_p = _fair_prob_for_side(fair_value, view.market.side)
-        size = self._config.default_clip_size
-        vwap, filled = simulate_vwap_fill(book.asks, size)
+        vwap, filled = simulate_vwap_fill(book.asks, self._config.default_clip_size)
         if filled <= 0:
             return None
-
-        best_ask = book.asks[0].price
-        slippage = max(vwap - best_ask, 0.0)
+        slippage = max(vwap - book.asks[0].price, 0.0)
         fees, buffer = self._fees_and_buffer(vwap)
-        total_cost = vwap + fees + buffer
-        edge = fair_p - total_cost
-        if edge < self._config.min_directional_edge:
+        edge = fair_p - (vwap + fees + buffer)
+        return _FillEdge(fair_p, vwap, filled, fees, slippage, buffer, edge)
+
+    def find_directional(self, view: MarketView, fair_value: FairValue) -> Optional[Opportunity]:
+        fill_edge = self._fill_edge(view, fair_value)
+        if fill_edge is None or fill_edge.edge < self._config.min_directional_edge:
             return None
         return Opportunity(
             opportunity_id=f"opp-{next(_id_counter)}",
             market_id=view.market.market_id,
             kind=OpportunityKind.DIRECTIONAL,
-            edge=edge,
+            edge=fill_edge.edge,
             side=OrderSide.BUY,
-            size=filled,
-            vwap_price=vwap,
-            fees=fees,
-            slippage=slippage,
-            safety_buffer=buffer,
-            details=f"fair_p={fair_p:.4f} vs cost={total_cost:.4f}",
+            size=fill_edge.filled,
+            vwap_price=fill_edge.vwap,
+            fees=fill_edge.fees,
+            slippage=fill_edge.slippage,
+            safety_buffer=fill_edge.buffer,
+            details=f"fair_p={fill_edge.fair_p:.4f} vs cost={fill_edge.vwap + fill_edge.fees + fill_edge.buffer:.4f}",
+            fair_probability=fill_edge.fair_p,
         )
 
     def find_pair_arbitrage(self, up_view: MarketView, down_view: MarketView) -> Optional[Opportunity]:
@@ -123,15 +140,17 @@ class OpportunityEngine:
             slippage=slippage,
             safety_buffer=buffer,
             details=f"buy both legs: UP@{up_vwap:.4f} + DOWN@{down_vwap:.4f}",
+            # both legs pay out with near-certainty as a matched pair, so
+            # there's no meaningful single-sided win_probability for Kelly
+            # sizing -- leave it at the OrderLeg default of None
             legs=(
                 OrderLeg(up_view.market.market_id, OrderSide.BUY, up_vwap, filled),
                 OrderLeg(down_view.market.market_id, OrderSide.BUY, down_vwap, filled),
             ),
         )
 
-    def find_cross_market_anomaly(self, view: MarketView, features: FeatureVector) -> Optional[Opportunity]:
-        book = view.order_book
-        if book is None or not book.asks or abs(features.cross_market_spread) < self._config.min_cross_market_anomaly:
+    def find_cross_market_anomaly(self, view: MarketView, fair_value: FairValue, features: FeatureVector) -> Optional[Opportunity]:
+        if abs(features.cross_market_zscore) < self._config.min_cross_market_zscore:
             return None
         # a positive spread means this asset is outperforming its peers'
         # momentum -- lean toward the UP market being underpriced, and vice
@@ -140,27 +159,23 @@ class OpportunityEngine:
         if (favors_up and view.market.side != MarketSide.UP) or (not favors_up and view.market.side != MarketSide.DOWN):
             return None
 
-        size = self._config.default_clip_size
-        vwap, filled = simulate_vwap_fill(book.asks, size)
-        if filled <= 0:
+        fill_edge = self._fill_edge(view, fair_value)
+        reduced_threshold = self._config.min_directional_edge * self._config.cross_market_edge_discount
+        if fill_edge is None or fill_edge.edge < reduced_threshold:
             return None
-        fees, buffer = self._fees_and_buffer(vwap)
-        edge = abs(features.cross_market_spread) - (fees + buffer) / max(vwap, 1e-6)
-        if edge < self._config.min_cross_market_anomaly:
-            return None
-        slippage = max(vwap - book.asks[0].price, 0.0)
         return Opportunity(
             opportunity_id=f"opp-{next(_id_counter)}",
             market_id=view.market.market_id,
             kind=OpportunityKind.CROSS_MARKET_ANOMALY,
-            edge=edge,
+            edge=fill_edge.edge,
             side=OrderSide.BUY,
-            size=filled,
-            vwap_price=vwap,
-            fees=fees,
-            slippage=slippage,
-            safety_buffer=buffer,
-            details=f"cross_market_spread={features.cross_market_spread:.4f}",
+            size=fill_edge.filled,
+            vwap_price=fill_edge.vwap,
+            fees=fill_edge.fees,
+            slippage=fill_edge.slippage,
+            safety_buffer=fill_edge.buffer,
+            details=f"cross_market_zscore={features.cross_market_zscore:.2f}, spread={features.cross_market_spread:.4f}",
+            fair_probability=fill_edge.fair_p,
         )
 
     def find_all(
@@ -180,7 +195,7 @@ class OpportunityEngine:
             directional = self.find_directional(view, fair_value)
             if directional:
                 opportunities.append(directional)
-            anomaly = self.find_cross_market_anomaly(view, features)
+            anomaly = self.find_cross_market_anomaly(view, fair_value, features)
             if anomaly:
                 opportunities.append(anomaly)
         pair_arb = self.find_pair_arbitrage(up_view, down_view)

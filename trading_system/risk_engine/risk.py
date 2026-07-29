@@ -9,8 +9,22 @@ from __future__ import annotations
 
 from trading_system.config import RiskConfig
 from trading_system.data_gateway.gateway import DataGateway
-from trading_system.models import Asset, OrderSide, PositionDecision, PositionDecisionKind, RiskDecision
+from trading_system.models import Asset, OrderLeg, OrderSide, PositionDecision, PositionDecisionKind, RiskDecision
 from trading_system.state_engine.state import StateEngine
+
+
+def fractional_kelly_size(win_probability: float, entry_price: float, kelly_fraction: float = 0.25) -> float:
+    """Bankroll fraction to risk on a single binary bet, per the Kelly
+    criterion, scaled down by `kelly_fraction` to reduce sensitivity to any
+    one probability estimate being wrong."""
+    if not 0 < entry_price < 1:
+        raise ValueError("Entry price must be between 0 and 1")
+
+    loss_probability = 1 - win_probability
+    net_odds = (1 - entry_price) / entry_price
+    full_kelly = (net_odds * win_probability - loss_probability) / net_odds
+    fractional_size = full_kelly * kelly_fraction
+    return max(fractional_size, 0.0)
 
 
 class RiskEngine:
@@ -31,6 +45,17 @@ class RiskEngine:
     def reset_kill_switch(self) -> None:
         self._kill_switch = False
         self._kill_reason = ""
+
+    def _kelly_scale(self, leg: OrderLeg, available_collateral: float) -> float:
+        """1.0 if this leg has no Kelly-relevant win probability (exits,
+        hedge legs); otherwise the scale factor implied by capping the
+        leg's notional at its Kelly-fraction of available collateral."""
+        if leg.win_probability is None or not 0 < leg.reference_price < 1:
+            return 1.0
+        bankroll_fraction = fractional_kelly_size(leg.win_probability, leg.reference_price, self._config.kelly_fraction)
+        kelly_cap = bankroll_fraction * available_collateral
+        leg_notional = leg.reference_price * leg.size
+        return min(kelly_cap / leg_notional, 1.0) if leg_notional > 0 else 1.0
 
     def evaluate(self, decision: PositionDecision, state: StateEngine, gateway: DataGateway) -> RiskDecision:
         if decision.kind == PositionDecisionKind.NO_TRADE:
@@ -65,6 +90,7 @@ class RiskEngine:
             room = max(self._config.max_size_per_market - existing_notional, 0.0)
             if leg_notional > 0:
                 scale = min(scale, room / leg_notional)
+            scale = min(scale, self._kelly_scale(leg, state.available_collateral))
 
         existing_asset_exposure = state.total_exposure_by_asset(decision.asset)
         room = max(self._config.max_exposure_per_asset - existing_asset_exposure, 0.0)

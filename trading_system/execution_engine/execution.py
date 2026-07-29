@@ -1,8 +1,10 @@
 """Execution Engine: turns an approved PositionDecision into orders against
 the (simulated) exchange -- maker/taker selection, order slicing, a simple
-cancel/replace loop for unfilled maker orders, partial-fill handling, and
+cancel/replace loop for unfilled maker orders, partial-fill handling,
 second-leg recovery when one side of a multi-leg decision fills and the
-other doesn't.
+other doesn't, and an inventory-adjusted reservation price that caps how
+aggressively the engine chases price when it's already heavily positioned
+on that side.
 
 There is no live exchange client here: fills are simulated by walking the
 current order-book snapshot in the State Engine, exactly like the
@@ -13,11 +15,14 @@ from __future__ import annotations
 
 import itertools
 from dataclasses import dataclass
+from typing import Optional
 
 from trading_system.config import ExecutionConfig, FeeConfig
+from trading_system.feature_engine.features import price_volatility
 from trading_system.models import (
     Fill,
     Order,
+    OrderBookLevel,
     OrderLeg,
     OrderSide,
     OrderStatus,
@@ -27,10 +32,11 @@ from trading_system.models import (
     RiskDecision,
 )
 from trading_system.opportunity_engine.opportunities import simulate_vwap_fill
-from trading_system.state_engine.state import StateEngine
+from trading_system.state_engine.state import MarketView, StateEngine
 
 _order_id_counter = itertools.count(1)
 _fill_id_counter = itertools.count(1)
+_RESERVATION_VOLATILITY_WINDOW = 20
 
 
 @dataclass
@@ -53,6 +59,31 @@ class ExecutionEngine:
             return OrderType.TAKER  # time-sensitive, can't afford to rest
         return OrderType.MAKER
 
+    def _reservation_price(self, leg: OrderLeg, view: Optional[MarketView]) -> Optional[float]:
+        """Fair value adjusted for existing inventory: reservation = fair -
+        position_size * risk_aversion * volatility^2 * time_remaining_fraction.
+        A long position lowers the reservation price, which tightens the
+        ceiling this engine is willing to pay on further buys of that side
+        (and loosens the floor it'll accept to sell it down). Legs without a
+        win_probability (exits, hedge legs) aren't inventory-gated at all.
+        """
+        if leg.win_probability is None or view is None:
+            return None
+        total_duration = (view.market.resolution_time - view.market.open_time).total_seconds()
+        time_fraction_remaining = view.time_remaining_s / total_duration if total_duration > 0 else 0.0
+        volatility = price_volatility(view.price_history, _RESERVATION_VOLATILITY_WINDOW)
+        adjustment = view.position.size * self._config.risk_aversion * (volatility ** 2) * time_fraction_remaining
+        reservation = leg.win_probability - adjustment
+        return min(max(reservation, 0.001), 0.999)
+
+    @staticmethod
+    def _apply_price_limit(levels: tuple[OrderBookLevel, ...], side: OrderSide, price_limit: Optional[float]) -> list[OrderBookLevel]:
+        if price_limit is None:
+            return list(levels)
+        if side == OrderSide.BUY:
+            return [level for level in levels if level.price <= price_limit]
+        return [level for level in levels if level.price >= price_limit]
+
     def _slice(self, size: float) -> list[float]:
         if size <= self._config.max_child_order_size:
             return [size] if size > 0 else []
@@ -63,7 +94,15 @@ class ExecutionEngine:
             remaining -= take
         return chunks
 
-    def _fill_child(self, state: StateEngine, market_id: str, side: OrderSide, order_type: OrderType, size: float) -> tuple[Order, list[Fill]]:
+    def _fill_child(
+        self,
+        state: StateEngine,
+        market_id: str,
+        side: OrderSide,
+        order_type: OrderType,
+        size: float,
+        price_limit: Optional[float] = None,
+    ) -> tuple[Order, list[Fill]]:
         order = Order(
             order_id=f"ord-{next(_order_id_counter)}",
             market_id=market_id,
@@ -86,6 +125,7 @@ class ExecutionEngine:
             # queue-priority modeling in this scaffold, so anything beyond
             # top-of-book depth is left unfilled and cancel/replaced
             levels = levels[:1]
+        levels = self._apply_price_limit(levels, side, price_limit)
 
         vwap, filled = simulate_vwap_fill(levels, size)
         if filled <= 0:
@@ -113,10 +153,15 @@ class ExecutionEngine:
     def _execute_leg(self, state: StateEngine, decision_kind: PositionDecisionKind, leg: OrderLeg, scale: float) -> tuple[list[Order], list[Fill]]:
         size = leg.size * scale
         order_type = self._order_type_for(decision_kind, leg)
+        # reservation price is computed once from inventory at the start of
+        # the leg and held fixed for cancel/replace -- otherwise a taker
+        # replacement could chase straight through the limit it was meant to
+        # enforce
+        price_limit = self._reservation_price(leg, state.get_market_view(leg.market_id))
         orders: list[Order] = []
         fills: list[Fill] = []
         for chunk in self._slice(size):
-            order, chunk_fills = self._fill_child(state, leg.market_id, leg.side, order_type, chunk)
+            order, chunk_fills = self._fill_child(state, leg.market_id, leg.side, order_type, chunk, price_limit)
             orders.append(order)
             fills.extend(chunk_fills)
             # cancel/replace: a maker child that rested at top-of-book and
@@ -124,7 +169,9 @@ class ExecutionEngine:
             # immediately re-submitted as a taker order
             remainder = chunk - order.filled_size
             if order_type == OrderType.MAKER and remainder > 1e-9:
-                replacement, replacement_fills = self._fill_child(state, leg.market_id, leg.side, OrderType.TAKER, remainder)
+                replacement, replacement_fills = self._fill_child(
+                    state, leg.market_id, leg.side, OrderType.TAKER, remainder, price_limit
+                )
                 orders.append(replacement)
                 fills.extend(replacement_fills)
         return orders, fills

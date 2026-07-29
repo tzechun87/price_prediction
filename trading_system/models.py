@@ -159,6 +159,7 @@ class FeatureVector:
     book_imbalance: float
     trade_flow: float
     cross_market_spread: float
+    cross_market_zscore: float  # cross_market_spread normalized by its own rolling mean/stdev
     time_remaining_s: float
 
 
@@ -185,6 +186,7 @@ class Opportunity:
     safety_buffer: float
     details: str = ""
     legs: tuple["OrderLeg", ...] = ()  # populated for multi-market opportunities (e.g. pair arbitrage)
+    fair_probability: float = 0.0  # the pricing model's P(this side wins); feeds Kelly sizing downstream
 
 
 @dataclass(frozen=True)
@@ -193,6 +195,7 @@ class OrderLeg:
     side: OrderSide
     reference_price: float  # indicative price from the opportunity scan; execution re-derives the live price
     size: float
+    win_probability: Optional[float] = None  # fair P(this side wins); None for exit/hedge legs (no Kelly/reservation gating)
 
 
 @dataclass(frozen=True)

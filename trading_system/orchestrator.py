@@ -35,7 +35,7 @@ class Orchestrator:
         self.gateway = DataGateway(source, stale_data_max_age=timedelta(seconds=config.risk.stale_data_max_age_s))
         self.state = StateEngine(config)
         self.feature_engine = FeatureEngine(config.features)
-        self.pricing_engine = PricingEngine(market_duration_s=config.market_duration_s)
+        self.pricing_engine = PricingEngine(config.pricing, market_duration_s=config.market_duration_s)
         self.opportunity_engine = OpportunityEngine(config.opportunity, config.fees)
         self.position_engine = PositionEngine()
         self.risk_engine = RiskEngine(config.risk, config.starting_collateral)

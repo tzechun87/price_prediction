@@ -37,8 +37,16 @@ class PositionEngine:
             kind=PositionDecisionKind.ROTATION,
             asset=asset,
             legs=(
+                # exit leg: no win_probability, so Risk/Execution treat it as
+                # capital-freeing rather than Kelly/reservation-constrained
                 OrderLeg(held_view.market.market_id, OrderSide.SELL, exit_price, held_pos.size),
-                OrderLeg(opposite_view.market.market_id, OrderSide.BUY, best.vwap_price, min(best.size, held_pos.size)),
+                OrderLeg(
+                    opposite_view.market.market_id,
+                    OrderSide.BUY,
+                    best.vwap_price,
+                    min(best.size, held_pos.size),
+                    win_probability=best.fair_probability or None,
+                ),
             ),
             rationale=(
                 f"rotating out of {held_view.market.side.value} position into "
@@ -71,7 +79,7 @@ class PositionEngine:
         best = max(opportunities, key=lambda o: o.edge)
         if best.kind == OpportunityKind.PAIR_ARBITRAGE:
             return PositionDecision(PositionDecisionKind.HEDGED, asset, best.legs, f"pair arb edge={best.edge:.4f}")
-        leg = OrderLeg(best.market_id, best.side, best.vwap_price, best.size)
+        leg = OrderLeg(best.market_id, best.side, best.vwap_price, best.size, win_probability=best.fair_probability or None)
         if best.kind == OpportunityKind.CROSS_MARKET_ANOMALY:
             return PositionDecision(
                 PositionDecisionKind.TEMPORAL_ARB, asset, (leg,), f"cross-market lag edge={best.edge:.4f}: {best.details}"

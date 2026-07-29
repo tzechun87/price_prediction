@@ -45,7 +45,7 @@ class MarketView:
 
 
 class StateEngine:
-    def __init__(self, config: SystemConfig):
+    def __init__(self, config: SystemConfig, *, now: Optional[datetime] = None):
         self._config = config
         self.markets: dict[str, Market] = {}
         self.active_market_by_asset: dict[Asset, str] = {}
@@ -57,7 +57,7 @@ class StateEngine:
         self.trade_history: dict[str, Deque[Trade]] = {}
         self.available_collateral: float = config.starting_collateral
         self.realized_pnl: float = 0.0
-        self._now: datetime = datetime.utcnow()
+        self._now: datetime = now or datetime.utcnow()
 
     # -- ingestion -----------------------------------------------------
     def on_price_tick(self, tick: PriceTick) -> None:

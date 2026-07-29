@@ -1,3 +1,3 @@
-from trading_system.risk_engine.risk import RiskEngine
+from trading_system.risk_engine.risk import RiskEngine, fractional_kelly_size
 
-__all__ = ["RiskEngine"]
+__all__ = ["RiskEngine", "fractional_kelly_size"]
