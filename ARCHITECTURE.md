@@ -41,41 +41,58 @@ rather than holding its own copy. Handles market resolution settlement
 (pays out positions based on whether the asset finished above/below its
 opening price).
 
-**Feature Engine** (`feature_engine/features.py`) — turns state into
-signals: momentum, volatility, distance from open, order-book imbalance,
-trade flow, cross-market spread (this asset's momentum vs. its peers'), and
-time remaining to resolution. The spread also gets a rolling z-score
-(`cross_market_zscore`, via `cross_market_zscore()`) — "unusual" is judged
-against the spread's own historical mean/stdev rather than a fixed cutoff,
-since a 1% spread means something different in a calm market than a choppy
-one.
+**Feature Engine** (`feature_engine/features.py`) — turns state into the
+signals pricing actually needs: realized volatility (stdev of trailing
+1-second log returns over a 5-minute window — the input the option-pricing
+formula uses for sigma), spot price, distance from open, and time
+remaining. Momentum, book imbalance, and trade flow are still computed, but
+only feed the cross-market spread comparison (this asset's momentum vs. its
+peers'), not fair value directly — see Pricing Engine below for why. The
+spread gets a rolling z-score (`cross_market_zscore()`) so "unusual" is
+judged against its own historical mean/stdev, not a fixed cutoff.
 
-**Pricing Engine** (`pricing_engine/pricing.py`) — a sequential Bayesian
-updater (`bayesian_update()`): each tick's posterior becomes the next
-tick's prior. Features are folded in as two evidence clusters rather than
-five independent updates, because several of them are reactions to the same
-underlying event — a BTC move shows up in distance-from-open, momentum,
-*and* the cross-market spread all at once, and treating that as three
-independent confirmations would manufacture false confidence. Each
-cluster's combined z-score is discounted (`PricingConfig.price_signal_discount`
-/ `orderflow_signal_discount`) before being converted to a likelihood ratio.
-The result is blended with a "price can't reverse" pull as resolution
-approaches, and the stale prior decays back toward 0.5 each tick. Keeps a
-rolling fair-value history per market. This is the seam to swap in a
-trained model later — nothing downstream depends on how `FairValue` was
-produced.
+**Pricing Engine** (`pricing_engine/pricing.py`) — prices each market as a
+zero-drift digital option:
+
+```
+P(up) = Phi( ln(S/K) / (sigma * sqrt(tau)) )
+```
+
+S = current spot, K = the window-open strike, tau = seconds remaining,
+sigma = trailing realized per-second volatility. A 5-minute BTC window is
+close to a martingale: momentum/RSI/MACD-style indicators computed off the
+same underlying series carry ~no directional information at that horizon,
+and stacking several of them just counts one noisy signal multiple times —
+"convergence" across lagged transforms of one price series isn't five
+confirmations, it's one. This model doesn't try to predict direction; it
+prices the contract off how much movement is actually plausible given
+realized vol. As `tau -> 0`, `sigma*sqrt(tau) -> 0` and the formula
+saturates `p_up` to 0 or 1 on its own — no separate "price can't reverse
+near resolution" hack needed. `digital_option_p_up()` is a pure function;
+`implied_volatility()` inverts it (given the book's own price) for the
+vol-mispricing diagnostic the Opportunity Engine surfaces. Uncertainty is
+the Bernoulli variance `4*p_up*(1-p_up)` — maximal at a true coin flip,
+near 0 once the contract is effectively decided. Keeps a rolling fair-value
+history per market. `bayesian_update()` remains as a general, independently
+tested utility but is no longer part of the fair-value path — see git
+history for the momentum/orderflow model it replaced.
 
 **Opportunity Engine** (`opportunity_engine/opportunities.py`) — turns fair
 value + order book into fee/slippage-adjusted opportunities, all routed
 through the same VWAP fill simulation:
-- *directional*: fair value vs. actual cost to fill against the book
+- *directional*: fair value vs. actual cost to fill against the book —
+  this is where vol mispricing actually shows up: when realized vol is
+  below what the book implies, the side price has already drifted toward
+  is underpriced, and that's a positive edge here, not a separate code path
 - *pair arbitrage*: UP ask + DOWN ask summing to meaningfully less than $1
 - *cross-market anomaly*: the spread's z-score exceeds
   `min_cross_market_zscore`, corroborating a directional edge that's real
   but below the standalone directional bar (`cross_market_edge_discount`)
 
-Each directional/anomaly opportunity carries `fair_probability`, the
-model's P(this side wins) — the input Kelly sizing needs downstream.
+Each directional/anomaly opportunity carries `fair_probability` (feeds
+Kelly sizing downstream) plus `realized_volatility` and
+`implied_volatility` (from the book's own price) as an explicit,
+inspectable diagnostic of the vol-mispricing mechanism above.
 
 **Position Engine** (`position_engine/positions.py`) — turns opportunities
 + current holdings into one `PositionDecision`: `DIRECTIONAL`, `HEDGED`
@@ -113,7 +130,19 @@ order-book snapshot the Opportunity Engine used to evaluate the trade.
 **Persistence & Monitoring** (`persistence/store.py`) — append-only JSONL
 logs for events, decisions (+ the opportunities and risk decision behind
 each one), orders, fills, PnL snapshots, and alerts, plus a `replay()`
-generator to reconstruct a run after the fact.
+generator to reconstruct a run after the fact. Every fill whose leg carried
+a `win_probability` gets an `edge_captured` field (fair value at entry minus
+price paid, logged win or lose) alongside it in `fills.jsonl`.
+
+## Validation metric: edge captured, not win rate
+
+Win rate on a binary contract is confounded by strike distance — a strategy
+that only buys 98¢ near-resolution favorites can post a 95% win rate and
+still lose money on the rare miss. `Orchestrator.mean_edge_captured`
+(printed by `main.py`) averages `fair value at entry - price paid` across
+every fill instead. That number needs to be positive over a few hundred
+fills for the strategy to mean anything; a positive mean PnL from a handful
+of fills, or a high win rate on thin edges, proves nothing on its own.
 
 ## Running it
 
@@ -127,8 +156,13 @@ No network access or credentials are required — everything runs against
 
 ## Known scaffold-level simplifications
 
-- Pricing is a hand-tuned Bayesian updater with fixed weights/discounts, not
-  a trained or calibrated model.
+- Realized vol is a simple trailing stdev of log returns, not a
+  regime-aware or GARCH-style estimator.
+- The strike (`Market.opening_price`) comes from the same synthetic feed
+  used throughout the mock, so basis is clean by construction; a real
+  deployment must guarantee K is sampled from whatever feed actually
+  resolves the market, at the true window-open instant — nothing here
+  proves that discipline against a live system.
 - Maker fills assume top-of-book queue priority (no partial-queue modeling).
 - The mock order book always carries a spread, so pair-arbitrage in a
   default run is rare by construction; `tests/test_opportunity_engine.py`

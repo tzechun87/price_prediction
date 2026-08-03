@@ -8,7 +8,13 @@ concrete, fee/slippage-adjusted trading opportunities:
   edge that the book hasn't priced in yet
 
 All three route through the same VWAP fill simulation and fee/slippage
-accounting so opportunities are directly comparable to each other.
+accounting so opportunities are directly comparable to each other. Every
+directional/anomaly opportunity also carries the realized vs. book-implied
+volatility behind its edge -- the actual mechanism ("realized vol is below
+what the book implies, so the side price already drifted toward is
+underpriced") isn't a separate code path, it's what drives fair_probability
+once the Pricing Engine prices off realized vol; this just makes that
+mechanism inspectable instead of implicit in a single edge number.
 """
 from __future__ import annotations
 
@@ -27,6 +33,7 @@ from trading_system.models import (
     OrderLeg,
     OrderSide,
 )
+from trading_system.pricing_engine.pricing import implied_volatility
 from trading_system.state_engine.state import MarketView
 
 _id_counter = itertools.count(1)
@@ -53,6 +60,18 @@ def simulate_vwap_fill(levels: Sequence[OrderBookLevel], size: float) -> tuple[f
 
 def _fair_prob_for_side(fair_value: FairValue, side: MarketSide) -> float:
     return fair_value.p_up if side == MarketSide.UP else fair_value.p_down
+
+
+def _book_implied_volatility(view: MarketView, features: FeatureVector) -> Optional[float]:
+    book = view.order_book
+    if book is None or (book.best_bid is None and book.best_ask is None):
+        return None
+    if book.best_bid and book.best_ask:
+        mid = (book.best_bid.price + book.best_ask.price) / 2
+    else:
+        mid = (book.best_bid or book.best_ask).price
+    book_prob_up = mid if view.market.side == MarketSide.UP else 1 - mid
+    return implied_volatility(features.spot_price, features.strike_price, features.time_remaining_s, book_prob_up)
 
 
 @dataclass(frozen=True)
@@ -92,7 +111,7 @@ class OpportunityEngine:
         edge = fair_p - (vwap + fees + buffer)
         return _FillEdge(fair_p, vwap, filled, fees, slippage, buffer, edge)
 
-    def find_directional(self, view: MarketView, fair_value: FairValue) -> Optional[Opportunity]:
+    def find_directional(self, view: MarketView, fair_value: FairValue, features: FeatureVector) -> Optional[Opportunity]:
         fill_edge = self._fill_edge(view, fair_value)
         if fill_edge is None or fill_edge.edge < self._config.min_directional_edge:
             return None
@@ -109,6 +128,8 @@ class OpportunityEngine:
             safety_buffer=fill_edge.buffer,
             details=f"fair_p={fill_edge.fair_p:.4f} vs cost={fill_edge.vwap + fill_edge.fees + fill_edge.buffer:.4f}",
             fair_probability=fill_edge.fair_p,
+            realized_volatility=features.volatility,
+            implied_volatility=_book_implied_volatility(view, features),
         )
 
     def find_pair_arbitrage(self, up_view: MarketView, down_view: MarketView) -> Optional[Opportunity]:
@@ -176,6 +197,8 @@ class OpportunityEngine:
             safety_buffer=fill_edge.buffer,
             details=f"cross_market_zscore={features.cross_market_zscore:.2f}, spread={features.cross_market_spread:.4f}",
             fair_probability=fill_edge.fair_p,
+            realized_volatility=features.volatility,
+            implied_volatility=_book_implied_volatility(view, features),
         )
 
     def find_all(
@@ -192,7 +215,7 @@ class OpportunityEngine:
             (up_view, fair_value_up, features_up),
             (down_view, fair_value_down, features_down),
         ):
-            directional = self.find_directional(view, fair_value)
+            directional = self.find_directional(view, fair_value, features)
             if directional:
                 opportunities.append(directional)
             anomaly = self.find_cross_market_anomaly(view, fair_value, features)

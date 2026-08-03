@@ -65,7 +65,11 @@ class PersistenceStore:
         for order in result.orders:
             self._append("orders", asdict(order))
         for fill in result.fills:
-            self._append("fills", asdict(fill))
+            record = asdict(fill)
+            edge_captured = result.fill_edges.get(fill.fill_id)
+            if edge_captured is not None:
+                record["edge_captured"] = edge_captured
+            self._append("fills", record)
         if result.recovered or result.notes != "ok":
             self.record_alert("warning" if result.recovered else "info", result.notes, {"n_fills": len(result.fills)})
 

@@ -154,13 +154,15 @@ class FeatureVector:
     market_id: str
     timestamp: datetime
     momentum: float
-    volatility: float
+    volatility: float  # trailing realized per-second volatility of log returns (5-15min window)
     distance_from_open: float
     book_imbalance: float
     trade_flow: float
     cross_market_spread: float
     cross_market_zscore: float  # cross_market_spread normalized by its own rolling mean/stdev
     time_remaining_s: float
+    spot_price: float  # S: current underlying price
+    strike_price: float  # K: this market's window-open strike (Market.opening_price)
 
 
 @dataclass(frozen=True)
@@ -187,6 +189,8 @@ class Opportunity:
     details: str = ""
     legs: tuple["OrderLeg", ...] = ()  # populated for multi-market opportunities (e.g. pair arbitrage)
     fair_probability: float = 0.0  # the pricing model's P(this side wins); feeds Kelly sizing downstream
+    realized_volatility: float = 0.0  # trailing realized per-second vol used to compute fair_probability
+    implied_volatility: Optional[float] = None  # sigma implied by the book's own price, for the vol-mispricing diagnostic
 
 
 @dataclass(frozen=True)

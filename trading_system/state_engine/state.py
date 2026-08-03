@@ -26,7 +26,7 @@ from trading_system.models import (
     Trade,
 )
 
-_HISTORY_LEN = 200
+_HISTORY_LEN = 1000  # >= 15 minutes of 1-second ticks, so the option-pricing realized-vol window never gets truncated
 
 
 @dataclass

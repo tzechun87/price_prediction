@@ -42,6 +42,7 @@ class Orchestrator:
         self.execution_engine = ExecutionEngine(config.execution, config.fees)
         self.persistence = PersistenceStore(data_dir)
         self._stream = self.gateway.stream()
+        self.fill_edges: list[float] = []  # edge captured per fill -- the validation metric, not win rate
 
     def _dispatch(self, event) -> None:
         if isinstance(event, PriceTick):
@@ -82,6 +83,7 @@ class Orchestrator:
             if risk_decision.approved and decision.kind != PositionDecisionKind.NO_TRADE:
                 result = self.execution_engine.execute(decision, risk_decision, self.state)
                 self.persistence.record_execution(result)
+                self.fill_edges.extend(result.fill_edges.values())
 
     def run(self, ticks: int) -> None:
         """Consume events until `ticks` simulated-clock seconds have elapsed,
@@ -101,3 +103,14 @@ class Orchestrator:
                         break
             self._dispatch(event)
         self.persistence.record_pnl(self.state)
+
+    @property
+    def mean_edge_captured(self) -> Optional[float]:
+        """Mean (fair value at entry - price paid) across every fill whose
+        leg had a win_probability. This is the metric that should validate
+        the strategy -- win rate on a binary is confounded by strike
+        distance, so a positive mean here over a few hundred fills is what
+        actually matters, not a win percentage."""
+        if not self.fill_edges:
+            return None
+        return sum(self.fill_edges) / len(self.fill_edges)

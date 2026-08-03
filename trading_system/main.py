@@ -27,6 +27,9 @@ def main() -> None:
     print(f"duplicates dropped:   {orchestrator.gateway.stats.duplicates_dropped}")
     print(f"orders placed:        {len(state.orders)}")
     print(f"fills:                {len(state.fills)}")
+    mean_edge = orchestrator.mean_edge_captured
+    edge_str = f"{mean_edge:+.4f} (n={len(orchestrator.fill_edges)})" if mean_edge is not None else "n/a (no priced fills)"
+    print(f"mean edge captured:   {edge_str}")
     print(f"realized pnl:         {state.realized_pnl:.2f}")
     print(f"available collateral: {state.available_collateral:.2f}")
     print(f"open positions:       {sum(1 for p in state.positions.values() if p.size != 0)}")

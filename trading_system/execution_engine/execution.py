@@ -14,7 +14,7 @@ should cost.
 from __future__ import annotations
 
 import itertools
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
 
 from trading_system.config import ExecutionConfig, FeeConfig
@@ -45,6 +45,12 @@ class ExecutionResult:
     fills: list[Fill]
     recovered: bool
     notes: str
+    # fill_id -> edge captured (fair value at entry minus price paid, signed
+    # so positive = good); only populated for fills whose leg carried a
+    # win_probability. This is the validation metric that matters -- mean
+    # edge captured across a few hundred fills, not win rate, which is
+    # confounded by strike distance on a binary contract.
+    fill_edges: dict[str, float] = field(default_factory=dict)
 
 
 class ExecutionEngine:
@@ -150,7 +156,9 @@ class ExecutionEngine:
         state.update_order_status(order.order_id, status, filled_size=filled)
         return order, [fill]
 
-    def _execute_leg(self, state: StateEngine, decision_kind: PositionDecisionKind, leg: OrderLeg, scale: float) -> tuple[list[Order], list[Fill]]:
+    def _execute_leg(
+        self, state: StateEngine, decision_kind: PositionDecisionKind, leg: OrderLeg, scale: float
+    ) -> tuple[list[Order], list[Fill], dict[str, float]]:
         size = leg.size * scale
         order_type = self._order_type_for(decision_kind, leg)
         # reservation price is computed once from inventory at the start of
@@ -174,7 +182,14 @@ class ExecutionEngine:
                 )
                 orders.append(replacement)
                 fills.extend(replacement_fills)
-        return orders, fills
+
+        fill_edges: dict[str, float] = {}
+        if leg.win_probability is not None:
+            for fill in fills:
+                fill_edges[fill.fill_id] = (
+                    leg.win_probability - fill.price if fill.side == OrderSide.BUY else fill.price - leg.win_probability
+                )
+        return orders, fills, fill_edges
 
     def _recover_second_leg(self, state: StateEngine, all_orders: list[Order], all_fills: list[Fill], leg_fill_ratio: dict[str, float]) -> tuple[bool, str]:
         """If one leg of a multi-leg decision filled far more than the
@@ -208,14 +223,16 @@ class ExecutionEngine:
 
         all_orders: list[Order] = []
         all_fills: list[Fill] = []
+        all_fill_edges: dict[str, float] = {}
         leg_fill_ratio: dict[str, float] = {}
 
         for leg in decision.legs:
             scale = risk_decision.size_scale if leg.side == OrderSide.BUY else 1.0
             requested = leg.size * scale
-            orders, fills = self._execute_leg(state, decision.kind, leg, scale)
+            orders, fills, fill_edges = self._execute_leg(state, decision.kind, leg, scale)
             all_orders.extend(orders)
             all_fills.extend(fills)
+            all_fill_edges.update(fill_edges)
             filled = sum(f.size for f in fills)
             leg_fill_ratio[leg.market_id] = filled / requested if requested > 0 else 0.0
 
@@ -226,7 +243,7 @@ class ExecutionEngine:
         if not self._reconcile(state, all_fills):
             notes += "; reconciliation mismatch between local position and fill ledger"
 
-        return ExecutionResult(orders=all_orders, fills=all_fills, recovered=recovered, notes=notes)
+        return ExecutionResult(orders=all_orders, fills=all_fills, recovered=recovered, notes=notes, fill_edges=all_fill_edges)
 
     def _reconcile(self, state: StateEngine, fills: list[Fill]) -> bool:
         """Verify each order's recorded filled_size agrees with the sum of

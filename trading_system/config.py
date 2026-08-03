@@ -10,25 +10,30 @@ from dataclasses import dataclass, field
 
 @dataclass(frozen=True)
 class FeatureConfig:
-    momentum_window: int = 10
-    volatility_window: int = 20
+    momentum_window: int = 10  # used only for the cross-asset momentum comparison, not for pricing
+    volatility_window: int = 300  # 5 minutes of 1-second returns -- realized vol for option pricing needs a stable trailing estimate, not a 20-tick proxy
     cross_market_window: int = 50  # ticks of history used for the cross-market spread z-score
 
 
 @dataclass(frozen=True)
 class PricingConfig:
-    # price-signal cluster: distance_from_open, momentum, cross_market_zscore --
-    # all react to the same underlying spot move, so their combined
-    # contribution is discounted to avoid treating one event as three
-    # independent confirmations
-    price_signal_weights: tuple[float, float, float] = (150.0, 80.0, 0.6)
-    price_signal_discount: float = 0.6
-    # orderflow cluster: book_imbalance, trade_flow -- correlated with each
-    # other but a largely independent evidence source from the spot price
-    orderflow_signal_weights: tuple[float, float] = (1.5, 1.0)
-    orderflow_signal_discount: float = 0.85
-    evidence_strength: float = 1.0  # scales the z->likelihood mapping (tanh)
-    prior_decay: float = 0.98  # per-tick pull of the carried-forward prior back toward 0.5
+    """Zero-drift digital-option pricing: P(up) = Phi(ln(S/K) / (sigma * sqrt(tau))),
+    sigma estimated from trailing realized per-second log-return volatility.
+    A 5-minute BTC move is close to a martingale, so momentum/RSI/MACD-style
+    indicators carry ~no directional information here -- fair value comes
+    from how much the contract *should* move given realized vol, not from
+    guessing direction.
+    """
+
+    # A near-zero floor here is a bug, not a safety net: during the brief
+    # cold-start window before enough ticks exist for a real vol estimate,
+    # `features.volatility` reads 0.0, and dividing by a near-zero sigma
+    # manufactures near-100% confidence from a single noise-sized price gap
+    # -- the exact overconfidence failure mode this model was built to
+    # avoid. The floor should be a plausible prior for short-dated crypto
+    # (comparable to typical realized vol), not a division-by-zero guard.
+    min_volatility_floor: float = 3e-4
+    min_time_remaining_s: float = 1.0  # floor on tau so sigma*sqrt(tau) never hits exactly zero
 
 
 @dataclass(frozen=True)

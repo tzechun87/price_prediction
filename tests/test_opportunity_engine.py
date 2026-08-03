@@ -21,6 +21,25 @@ def _view(market_id, side, book) -> MarketView:
     )
 
 
+def _features(**overrides) -> FeatureVector:
+    base = dict(
+        market_id="BTC-UP-1",
+        timestamp=NOW,
+        momentum=0.0,
+        volatility=0.001,
+        distance_from_open=0.0,
+        book_imbalance=0.0,
+        trade_flow=0.0,
+        cross_market_spread=0.0,
+        cross_market_zscore=0.0,
+        time_remaining_s=600.0,
+        spot_price=65_000.0,
+        strike_price=65_000.0,
+    )
+    base.update(overrides)
+    return FeatureVector(**base)
+
+
 def _engine() -> OpportunityEngine:
     return OpportunityEngine(DEFAULT_CONFIG.opportunity, DEFAULT_CONFIG.fees)
 
@@ -30,9 +49,10 @@ def test_directional_opportunity_found_when_underpriced():
     view = _view("BTC-UP-1", MarketSide.UP, book)
     fair_value = FairValue("BTC-UP-1", NOW, p_up=0.60, p_down=0.40, uncertainty=0.1)
 
-    opp = _engine().find_directional(view, fair_value)
+    opp = _engine().find_directional(view, fair_value, _features())
     assert opp is not None
     assert opp.edge > 0
+    assert opp.fair_probability == 0.60
 
 
 def test_no_directional_opportunity_when_fairly_priced():
@@ -40,7 +60,7 @@ def test_no_directional_opportunity_when_fairly_priced():
     view = _view("BTC-UP-1", MarketSide.UP, book)
     fair_value = FairValue("BTC-UP-1", NOW, p_up=0.60, p_down=0.40, uncertainty=0.1)
 
-    assert _engine().find_directional(view, fair_value) is None
+    assert _engine().find_directional(view, fair_value, _features()) is None
 
 
 def test_pair_arbitrage_found_when_legs_cross_below_one():
@@ -68,17 +88,9 @@ def test_cross_market_anomaly_requires_matching_side_and_threshold():
     book = make_book("BTC-UP-1", bids=[(0.49, 100)], asks=[(0.51, 100)])
     up_view = _view("BTC-UP-1", MarketSide.UP, book)
     fair_value = FairValue("BTC-UP-1", NOW, p_up=0.60, p_down=0.40, uncertainty=0.1)
-    strong_features = FeatureVector(
-        market_id="BTC-UP-1",
-        timestamp=NOW,
-        momentum=0.0,
-        volatility=0.001,
-        distance_from_open=0.0,
-        book_imbalance=0.0,
-        trade_flow=0.0,
+    strong_features = _features(
         cross_market_spread=0.02,  # BTC outperforming peers -> favors UP
         cross_market_zscore=2.0,  # unusual relative to the spread's own history
-        time_remaining_s=600.0,
     )
     opp = _engine().find_cross_market_anomaly(up_view, fair_value, strong_features)
     assert opp is not None

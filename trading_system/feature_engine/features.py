@@ -1,10 +1,12 @@
 """Feature Engine: turns raw state (price history, order books, trades)
-into the signals the Pricing Engine consumes -- momentum, volatility,
+into the signals the Pricing Engine consumes -- realized volatility (the
+input the option-pricing fair value actually needs), spot/strike, momentum,
 distance from open, book imbalance, trade flow, cross-market spread (+ its
 z-score), and time remaining.
 """
 from __future__ import annotations
 
+import math
 import statistics
 from collections import deque
 from typing import Deque, Iterable, Sequence
@@ -14,9 +16,9 @@ from trading_system.models import Asset, FeatureVector, OrderBookLevel, OrderSid
 from trading_system.state_engine.state import MarketView
 
 
-def _returns(ticks: Sequence[PriceTick], window: int) -> list[float]:
+def _log_returns(ticks: Sequence[PriceTick], window: int) -> list[float]:
     prices = [t.price for t in ticks[-(window + 1):]]
-    return [(b - a) / a for a, b in zip(prices, prices[1:]) if a]
+    return [math.log(b / a) for a, b in zip(prices, prices[1:]) if a > 0 and b > 0]
 
 
 def _momentum(ticks: Sequence[PriceTick], window: int) -> float:
@@ -28,7 +30,10 @@ def _momentum(ticks: Sequence[PriceTick], window: int) -> float:
 
 
 def price_volatility(ticks: Sequence[PriceTick], window: int) -> float:
-    rets = _returns(ticks, window)
+    """Realized per-tick volatility: stdev of trailing log returns. With a
+    1-tick-per-second feed this is directly the sigma the option-pricing
+    formula needs, scaled by sqrt(tau) at the point of use."""
+    rets = _log_returns(ticks, window)
     if len(rets) < 2:
         return 0.0
     return statistics.pstdev(rets)
@@ -104,20 +109,21 @@ class FeatureEngine:
         out: dict[str, FeatureVector] = {}
         for view in views:
             asset = view.market.asset
+            spot = view.price_history[-1].price if view.price_history else view.market.opening_price
             out[view.market.market_id] = FeatureVector(
                 market_id=view.market.market_id,
                 timestamp=view.market.open_time if not view.price_history else view.price_history[-1].timestamp,
                 momentum=momentum_by_asset[asset],
                 volatility=price_volatility(view.price_history, self._config.volatility_window),
                 distance_from_open=(
-                    (view.price_history[-1].price - view.market.opening_price) / view.market.opening_price
-                    if view.price_history and view.market.opening_price
-                    else 0.0
+                    (spot - view.market.opening_price) / view.market.opening_price if view.market.opening_price else 0.0
                 ),
                 book_imbalance=_book_imbalance(view),
                 trade_flow=_trade_flow(view.trade_history),
                 cross_market_spread=spread_by_asset[asset],
                 cross_market_zscore=zscore_by_asset[asset],
                 time_remaining_s=view.time_remaining_s,
+                spot_price=spot,
+                strike_price=view.market.opening_price,
             )
         return out
