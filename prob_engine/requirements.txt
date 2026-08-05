@@ -1,0 +1,8 @@
+requests>=2.31
+cryptography>=42.0        # RSA-PSS signing for Kalshi's authenticated endpoints
+
+# Optional: only needed to place *live* orders on Polymarket (dry-run works without it)
+# py_clob_client_v2
+
+# Dev/test only
+pytest>=8.0
