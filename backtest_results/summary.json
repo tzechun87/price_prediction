@@ -1,0 +1,17 @@
+{
+  "oos_start": "2025-08-07",
+  "oos_end": "2026-12-04",
+  "args": {
+    "csv": "data/eth_daily_etoro.csv",
+    "out": "backtest_results",
+    "lookback": 60,
+    "train_frac": 0.5,
+    "retrain_every": 30,
+    "seeds": 3,
+    "epochs": 50,
+    "fee": 0.001,
+    "threshold": 0.01,
+    "drop_last": true,
+    "quick": false
+  }
+}

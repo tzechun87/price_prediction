@@ -1,2 +1,3 @@
 data/
 __pycache__/
+backtest_results/predictions.csv
